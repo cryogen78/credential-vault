@@ -1,0 +1,6 @@
+node_modules/
+.env
+vault.db
+vault.db-wal
+vault.db-shm
+*.log

@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Credential Vault — Admin</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; max-width: 960px; margin: 30px auto; padding: 0 20px; }
+  h1 { font-size: 1.4rem; }
+  h2 { font-size: 1.1rem; margin-top: 40px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+  th, td { text-align: left; padding: 8px; border-bottom: 1px solid #ddd; font-size: 0.9rem; }
+  button { cursor: pointer; padding: 5px 10px; font-size: 0.85rem; margin-right: 4px; }
+  .status-active { color: #1f6d1f; }
+  .status-pending { color: #a06a00; }
+  .status-needs_attention { color: #8a1f1f; font-weight: 600; }
+  form.inline { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  input { padding: 6px; }
+  .reveal-once { background: #fff8d6; border: 1px solid #e0c200; padding: 10px; margin-top: 10px; border-radius: 6px; }
+  .banner { background: #eef; border-left: 4px solid #557; padding: 10px 14px; margin-bottom: 20px; font-size: 0.9rem; }
+  .invite-box { background: #f2f2f2; padding: 8px; border-radius: 4px; word-break: break-all; }
+</style>
+</head>
+<body>
+  <h1>Credential Vault — Admin Dashboard</h1>
+  <div class="banner">
+    No password is ever stored in a form that can be read back. Employee passwords are set
+    by employees themselves. Shared-account passwords are shown here <strong>once</strong>,
+    right after a rotation, and never again.
+  </div>
+
+  <h2>Add account</h2>
+  <form class="inline" id="create-form">
+    <input name="label" placeholder="Email or shared-account name" required />
+    <select name="type">
+      <option value="employee">Employee (self-service)</option>
+      <option value="shared">Shared account</option>
+    </select>
+    <input name="branch" placeholder="Branch (optional)" />
+    <button type="submit">Create</button>
+  </form>
+  <div id="create-result"></div>
+
+  <h2>Accounts</h2>
+  <table>
+    <thead><tr><th>Label</th><th>Type</th><th>Branch</th><th>Status</th><th>Updated</th><th>Actions</th></tr></thead>
+    <tbody id="accounts-body"></tbody>
+  </table>
+
+  <h2>Audit log <a href="#" id="export-link">(export CSV)</a></h2>
+  <table>
+    <thead><tr><th>Time</th><th>Account</th><th>Action</th><th>Actor</th><th>Details</th></tr></thead>
+    <tbody id="audit-body"></tbody>
+  </table>
+
+<script>
+  const key = new URLSearchParams(location.search).get('key');
+  const headers = { 'Content-Type': 'application/json', 'x-admin-key': key };
+
+  async function loadAccounts() {
+    const res = await fetch('/admin/api/accounts?key=' + key);
+    const { rows } = await res.json();
+    const body = document.getElementById('accounts-body');
+    body.innerHTML = rows.map((a) => `
+      <tr>
+        <td>${a.label}</td>
+        <td>${a.type}</td>
+        <td>${a.branch || ''}</td>
+        <td class="status-${a.status}">${a.status}</td>
+        <td>${a.updated_at || ''}</td>
+        <td>
+          ${a.type === 'shared' ? `<button onclick="rotate(${a.id})">Rotate</button>` : ''}
+          <button onclick="flag(${a.id})">Flag</button>
+          <button onclick="verifyPrompt(${a.id})">Verify</button>
+        </td>
+      </tr>
+    `).join('');
+  }
+
+  async function loadAudit() {
+    const res = await fetch('/admin/api/audit?key=' + key);
+    const { rows } = await res.json();
+    document.getElementById('audit-body').innerHTML = rows.map((r) => `
+      <tr><td>${r.created_at}</td><td>${r.account_label || ''}</td><td>${r.action}</td><td>${r.actor}</td><td>${r.details || ''}</td></tr>
+    `).join('');
+  }
+
+  document.getElementById('export-link').addEventListener('click', (e) => {
+    e.preventDefault();
+    location.href = '/admin/api/audit/export?key=' + key;
+  });
+
+  document.getElementById('create-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const res = await fetch('/admin/api/accounts?key=' + key, {
+      method: 'POST', headers, body: JSON.stringify(Object.fromEntries(fd)),
+    });
+    const data = await res.json();
+    const out = document.getElementById('create-result');
+    if (!res.ok) { out.innerHTML = `<p>${data.error}</p>`; return; }
+    out.innerHTML = data.inviteUrl
+      ? `<p>Invite created. Send this link to the employee (it is single-use and expires):</p>
+         <div class="invite-box">${location.origin}${data.inviteUrl}</div>`
+      : `<p>Shared account created. Use "Rotate" to set its first password.</p>`;
+    e.target.reset();
+    loadAccounts();
+    loadAudit();
+  });
+
+  async function rotate(id) {
+    const res = await fetch(`/admin/api/accounts/${id}/rotate?key=${key}`, { method: 'POST', headers });
+    const data = await res.json();
+    if (!res.ok) { alert(data.error); return; }
+    document.getElementById('create-result').innerHTML =
+      `<div class="reveal-once"><strong>New password (shown once — write it down now):</strong><br>${data.newPassword}</div>`;
+    loadAccounts();
+    loadAudit();
+  }
+
+  async function flag(id) {
+    await fetch(`/admin/api/accounts/${id}/flag?key=${key}`, { method: 'PUT', headers });
+    loadAccounts(); loadAudit();
+  }
+
+  async function verifyPrompt(id) {
+    const candidate = prompt('Enter a password to check against the stored hash (it will not be shown or stored):');
+    if (candidate == null) return;
+    const res = await fetch(`/admin/api/accounts/${id}/verify?key=${key}`, {
+      method: 'POST', headers, body: JSON.stringify({ candidate }),
+    });
+    const data = await res.json();
+    alert(data.matches ? 'Match — that password is still current.' : 'No match (or none set yet).');
+    loadAudit();
+  }
+
+  loadAccounts();
+  loadAudit();
+</script>
+</body>
+</html>
